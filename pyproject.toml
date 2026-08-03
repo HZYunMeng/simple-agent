@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "simple-agent"
+version = "0.1.0"
+description = "A minimal, dependency-free tool-calling agent for learning purposes."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    # Windows does not ship the IANA timezone database used by zoneinfo.
+    "tzdata>=2025.2",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
