@@ -131,20 +131,9 @@ class WorkspaceTools:
 
     def create_file(self, path: str, content: str) -> dict[str, Any]:
         """Create a UTF-8 text file without overwriting or creating parent folders."""
+        self.validate_create_file(path, content)
         target = self.resolve_path(path)
         encoded = content.encode("utf-8")
-        if len(encoded) > self.max_file_bytes:
-            raise ValueError(
-                f"File is too large: {len(encoded)} bytes; limit is {self.max_file_bytes}."
-            )
-        if target.exists():
-            raise FileExistsError(f"File already exists: {path}")
-        if not target.parent.exists():
-            raise FileNotFoundError(
-                f"Parent directory does not exist: {target.parent.relative_to(self.root)}"
-            )
-        if not target.parent.is_dir():
-            raise NotADirectoryError(f"Parent path is not a directory: {path}")
 
         # Mode "x" is atomic create-only behavior: it still refuses to overwrite
         # if another process creates the file after the existence check above.
@@ -155,6 +144,26 @@ class WorkspaceTools:
             "bytes_written": len(encoded),
             "created": True,
         }
+
+    def validate_create_file(self, path: str, content: str) -> None:
+        """Validate a file creation request without changing the filesystem."""
+        target = self.resolve_path(path)
+        encoded = content.encode("utf-8")
+        if len(encoded) > self.max_file_bytes:
+            raise ValueError(
+                f"File is too large: {len(encoded)} bytes; limit is {self.max_file_bytes}."
+            )
+        if target.exists():
+            raise FileExistsError(
+                f"File already exists: {path}. Use read_file then replace_file "
+                "for a complete rewrite, or apply_patch for a local edit."
+            )
+        if not target.parent.exists():
+            raise FileNotFoundError(
+                f"Parent directory does not exist: {target.parent.relative_to(self.root)}"
+            )
+        if not target.parent.is_dir():
+            raise NotADirectoryError(f"Parent path is not a directory: {path}")
 
     def read_file(self, path: str) -> dict[str, Any]:
         """Read a bounded UTF-8 text file for verification or code understanding."""
@@ -195,50 +204,13 @@ class WorkspaceTools:
         arbitrary full-file overwrite.  Exact occurrence checks make ambiguous
         edits fail closed, prompting the Agent to read more context and retry.
         """
-        target = self.resolve_path(path)
-        if not old_text:
-            raise ValueError("old_text cannot be empty.")
-        if expected_occurrences < 1:
-            raise ValueError("expected_occurrences must be at least 1.")
-        if target not in self._read_versions:
-            raise WorkspaceSecurityError(
-                "File must be read with read_file before it can be modified."
-            )
-        if not target.exists():
-            raise FileNotFoundError(f"File does not exist: {path}")
-        if not target.is_file():
-            raise IsADirectoryError(f"Not a file: {path}")
-        if target.stat().st_size > self.max_file_bytes:
-            raise ValueError(
-                f"File is too large; limit is {self.max_file_bytes} bytes."
-            )
-
-        try:
-            with target.open("r", encoding="utf-8", newline="") as file:
-                current = file.read()
-        except UnicodeDecodeError as exc:
-            raise ValueError(f"File is not valid UTF-8 text: {path}") from exc
-
-        if self._digest(current) != self._read_versions[target]:
-            self._read_versions.pop(target, None)
-            raise RuntimeError(
-                "File changed after read_file; read it again before applying a patch."
-            )
-
-        actual_occurrences = current.count(old_text)
-        if actual_occurrences != expected_occurrences:
-            raise ValueError(
-                f"Expected {expected_occurrences} occurrence(s) of old_text, "
-                f"but found {actual_occurrences}."
-            )
-
-        updated = current.replace(old_text, new_text, expected_occurrences)
+        target, current, updated, actual_occurrences = self.validate_apply_patch(
+            path,
+            old_text,
+            new_text,
+            expected_occurrences,
+        )
         encoded = updated.encode("utf-8")
-        if len(encoded) > self.max_file_bytes:
-            raise ValueError(
-                f"Patched file is too large: {len(encoded)} bytes; "
-                f"limit is {self.max_file_bytes}."
-            )
 
         diff = "".join(
             difflib.unified_diff(
@@ -249,28 +221,7 @@ class WorkspaceTools:
             )
         )
 
-        temporary_name: str | None = None
-        try:
-            # A temporary file in the same directory allows os.replace() to be
-            # atomic on the same filesystem: readers see old or new, never half.
-            with tempfile.NamedTemporaryFile(
-                "w",
-                encoding="utf-8",
-                newline="",
-                dir=target.parent,
-                prefix=f".{target.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as temporary:
-                temporary.write(updated)
-                temporary.flush()
-                os.fsync(temporary.fileno())
-                temporary_name = temporary.name
-            os.replace(temporary_name, target)
-            temporary_name = None
-        finally:
-            if temporary_name is not None:
-                Path(temporary_name).unlink(missing_ok=True)
+        self._atomic_write_text(target, updated)
 
         # Require a fresh read before any subsequent patch to this file.
         self._read_versions.pop(target, None)
@@ -280,6 +231,117 @@ class WorkspaceTools:
             "bytes_before": len(current.encode("utf-8")),
             "bytes_after": len(encoded),
             "diff": diff,
+        }
+
+    def validate_apply_patch(
+        self,
+        path: str,
+        old_text: str,
+        new_text: str,
+        expected_occurrences: int = 1,
+    ) -> tuple[Path, str, str, int]:
+        """Validate and calculate a patch without writing it."""
+        if expected_occurrences < 1:
+            raise ValueError("expected_occurrences must be at least 1.")
+        target, current = self._load_freshly_read_file(path, action="modified")
+
+        # Empty old_text normally matches between every character and is too
+        # ambiguous for replacement.  The one useful safe exception is a file
+        # that was read and is itself empty: inserting its initial content is an
+        # exact, unambiguous edit and avoids delete-and-recreate behavior.
+        if not old_text:
+            if current or expected_occurrences != 1:
+                raise ValueError(
+                    "old_text can be empty only when the current file is empty "
+                    "and expected_occurrences is 1."
+                )
+            actual_occurrences = 1
+            updated = new_text
+        else:
+            actual_occurrences = current.count(old_text)
+            updated = current.replace(old_text, new_text, expected_occurrences)
+
+        if actual_occurrences != expected_occurrences:
+            raise ValueError(
+                f"Expected {expected_occurrences} occurrence(s) of old_text, "
+                f"but found {actual_occurrences}."
+            )
+
+        encoded = updated.encode("utf-8")
+        if len(encoded) > self.max_file_bytes:
+            raise ValueError(
+                f"Patched file is too large: {len(encoded)} bytes; "
+                f"limit is {self.max_file_bytes}."
+            )
+        return target, current, updated, actual_occurrences
+
+    def replace_file(self, path: str, content: str) -> dict[str, Any]:
+        """Replace all content of a freshly read file without deleting it first."""
+        target, current = self.validate_replace_file(path, content)
+        encoded = content.encode("utf-8")
+
+        diff = "".join(
+            difflib.unified_diff(
+                current.splitlines(keepends=True),
+                content.splitlines(keepends=True),
+                fromfile=f"a/{self._display_path(target)}",
+                tofile=f"b/{self._display_path(target)}",
+            )
+        )
+        self._atomic_write_text(target, content)
+        self._read_versions.pop(target, None)
+        return {
+            "path": self._display_path(target),
+            "bytes_before": len(current.encode("utf-8")),
+            "bytes_after": len(encoded),
+            "replaced": True,
+            "diff": diff,
+        }
+
+    def validate_replace_file(self, path: str, content: str) -> tuple[Path, str]:
+        """Validate full replacement without writing, for approval preflight."""
+        target, current = self._load_freshly_read_file(path, action="replaced")
+        encoded = content.encode("utf-8")
+        if len(encoded) > self.max_file_bytes:
+            raise ValueError(
+                f"Replacement is too large: {len(encoded)} bytes; "
+                f"limit is {self.max_file_bytes}."
+            )
+        return target, current
+
+    def delete_file(self, path: str) -> dict[str, Any]:
+        """Delete one unchanged file that was explicitly read beforehand."""
+        if self._path_contains_symlink(path):
+            raise WorkspaceSecurityError(
+                "Symbolic links and paths through symbolic links cannot be deleted."
+            )
+        target = self.resolve_path(path)
+        if target not in self._read_versions:
+            raise WorkspaceSecurityError(
+                "File must be read with read_file before it can be deleted."
+            )
+        if not target.exists():
+            raise FileNotFoundError(f"File does not exist: {path}")
+        if not target.is_file():
+            raise IsADirectoryError("delete_file cannot delete directories.")
+        try:
+            with target.open("r", encoding="utf-8", newline="") as file:
+                current = file.read()
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"File is not valid UTF-8 text: {path}") from exc
+        if self._digest(current) != self._read_versions[target]:
+            self._read_versions.pop(target, None)
+            raise RuntimeError(
+                "File changed after read_file; read it again before deleting it."
+            )
+
+        size = target.stat().st_size
+        target.unlink()
+        self._read_versions.pop(target, None)
+        return {
+            "path": self._display_path(target),
+            "deleted": True,
+            "bytes_deleted": size,
         }
 
     def check_syntax(self, path: str) -> dict[str, Any]:
@@ -361,6 +423,7 @@ class WorkspaceTools:
                 "additionalProperties": False,
             },
             handler=self.create_file,
+            preflight=self.validate_create_file,
         )
         registry.register(
             name="read_file",
@@ -386,7 +449,7 @@ class WorkspaceTools:
                     "path": {"type": "string"},
                     "old_text": {"type": "string"},
                     "new_text": {"type": "string"},
-                    "expected_occurrences": {"type": "integer"},
+                    "expected_occurrences": {"type": "integer", "minimum": 1},
                 },
                 "required": [
                     "path",
@@ -397,6 +460,26 @@ class WorkspaceTools:
                 "additionalProperties": False,
             },
             handler=self.apply_patch,
+            preflight=self.validate_apply_patch,
+        )
+        registry.register(
+            name="replace_file",
+            description=(
+                "Replace the complete contents of an existing UTF-8 workspace file. "
+                "Use this when the user asks to write or rewrite a whole file. You "
+                "must call read_file immediately before this tool."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+                "additionalProperties": False,
+            },
+            handler=self.replace_file,
+            preflight=self.validate_replace_file,
         )
         registry.register(
             name="check_syntax",
@@ -409,11 +492,98 @@ class WorkspaceTools:
             },
             handler=self.check_syntax,
         )
+        registry.register(
+            name="delete_file",
+            description=(
+                "Delete one workspace text file after reading it. Directories, "
+                "sensitive paths, stale files, and symbolic links are rejected."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+            handler=self.delete_file,
+        )
 
     def _display_path(self, path: Path) -> str:
         relative = path.relative_to(self.root)
         return "." if relative == Path(".") else relative.as_posix()
 
+    def display_path(self, path: Path) -> str:
+        """Return a resolved workspace path in safe, user-facing relative form."""
+        resolved = path.resolve()
+        if not resolved.is_relative_to(self.root):
+            raise WorkspaceSecurityError("Path is outside the allowed workspace.")
+        return self._display_path(resolved)
+
     @staticmethod
     def _digest(content: str) -> str:
         return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+    def _path_contains_symlink(self, relative_path: str) -> bool:
+        """Inspect the unresolved path chain before resolve() follows links."""
+        requested = Path(relative_path)
+        if requested.is_absolute():
+            raise WorkspaceSecurityError("Absolute paths are not allowed.")
+        current = self.root
+        for part in requested.parts:
+            if part in {"", "."}:
+                continue
+            current = current / part
+            if current.is_symlink():
+                return True
+        return False
+
+    def _load_freshly_read_file(
+        self,
+        path: str,
+        *,
+        action: str,
+    ) -> tuple[Path, str]:
+        target = self.resolve_path(path)
+        if target not in self._read_versions:
+            raise WorkspaceSecurityError(
+                f"File must be read with read_file before it can be {action}."
+            )
+        if not target.exists():
+            raise FileNotFoundError(f"File does not exist: {path}")
+        if not target.is_file():
+            raise IsADirectoryError(f"Not a file: {path}")
+        if target.stat().st_size > self.max_file_bytes:
+            raise ValueError(f"File is too large; limit is {self.max_file_bytes} bytes.")
+        try:
+            with target.open("r", encoding="utf-8", newline="") as file:
+                current = file.read()
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"File is not valid UTF-8 text: {path}") from exc
+        if self._digest(current) != self._read_versions[target]:
+            self._read_versions.pop(target, None)
+            raise RuntimeError(
+                f"File changed after read_file; read it again before it can be {action}."
+            )
+        return target, current
+
+    @staticmethod
+    def _atomic_write_text(target: Path, content: str) -> None:
+        temporary_name: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                newline="",
+                dir=target.parent,
+                prefix=f".{target.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary:
+                temporary.write(content)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+                temporary_name = temporary.name
+            os.replace(temporary_name, target)
+            temporary_name = None
+        finally:
+            if temporary_name is not None:
+                Path(temporary_name).unlink(missing_ok=True)

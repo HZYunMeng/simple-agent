@@ -15,6 +15,7 @@ from .model_client import (
     ModelResponse,
     OpenAICompatibleClient,
 )
+from .shell_tools import ShellSecurityError, ShellTools
 from .tool_registry import ToolArgumentError, ToolRegistry
 from .workspace_tools import WorkspaceSecurityError, WorkspaceTools
 
@@ -31,6 +32,8 @@ __all__ = [
     "ModelClientError",
     "ModelResponse",
     "OpenAICompatibleClient",
+    "ShellSecurityError",
+    "ShellTools",
     "ToolArgumentError",
     "ToolCall",
     "ToolRegistry",

@@ -8,6 +8,7 @@ from typing import Any, Callable, Mapping
 
 
 ToolHandler = Callable[..., Any]
+ToolPreflight = Callable[..., None]
 
 
 class ToolArgumentError(ValueError):
@@ -26,6 +27,7 @@ class RegisteredTool:
     description: str
     parameters: Mapping[str, Any]
     handler: ToolHandler
+    preflight: ToolPreflight | None = None
 
 
 class ToolRegistry:
@@ -48,6 +50,7 @@ class ToolRegistry:
         description: str,
         parameters: Mapping[str, Any],
         handler: ToolHandler,
+        preflight: ToolPreflight | None = None,
     ) -> None:
         """Register one explicitly described callable.
 
@@ -66,6 +69,7 @@ class ToolRegistry:
             description=description,
             parameters=dict(parameters),
             handler=handler,
+            preflight=preflight,
         )
 
     def definitions(self) -> list[dict[str, Any]]:
@@ -88,17 +92,28 @@ class ToolRegistry:
         Importantly, this method never evaluates source code.  The model can only
         select an allow-listed Python callable and supply JSON data to it.
         """
+        tool, arguments = self.prepare(name, arguments_json)
+        return tool.handler(**arguments)
+
+    def prepare(
+        self,
+        name: str,
+        arguments_json: str,
+    ) -> tuple[RegisteredTool, dict[str, Any]]:
+        """Validate a call without executing it, suitable before approval."""
         tool = self._tools.get(name)
         if tool is None:
             raise UnknownToolError(f"Unknown tool: {name}")
-
         try:
             arguments = json.loads(arguments_json)
         except json.JSONDecodeError as exc:
             raise ToolArgumentError(f"Arguments are not valid JSON: {exc.msg}") from exc
-
         self._validate(arguments, tool.parameters, path="arguments")
-        return tool.handler(**arguments)
+        if not isinstance(arguments, dict):
+            raise ToolArgumentError("Tool arguments must be a JSON object.")
+        if tool.preflight is not None:
+            tool.preflight(**arguments)
+        return tool, arguments
 
     def _validate(
         self,
@@ -125,6 +140,12 @@ class ToolRegistry:
         if "enum" in schema and value not in schema["enum"]:
             raise ToolArgumentError(f"{path} must be one of {schema['enum']!r}.")
 
+        if "minimum" in schema and isinstance(value, (int, float)):
+            if value < schema["minimum"]:
+                raise ToolArgumentError(
+                    f"{path} must be at least {schema['minimum']}."
+                )
+
         if expected == "object" and isinstance(value, dict):
             properties = schema.get("properties", {})
             for required_name in schema.get("required", []):
@@ -142,4 +163,3 @@ class ToolRegistry:
         if expected == "array" and isinstance(value, list) and "items" in schema:
             for index, item in enumerate(value):
                 self._validate(item, schema["items"], path=f"{path}[{index}]")
-

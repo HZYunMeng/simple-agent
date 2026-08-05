@@ -40,7 +40,13 @@ class ApprovalPolicy:
 
     required_tools: frozenset[str] = field(
         default_factory=lambda: frozenset(
-            {"create_directory", "create_file", "apply_patch"}
+            {
+                # Creation is configured to run automatically in this example.
+                "apply_patch",
+                "replace_file",
+                "delete_file",
+                "run_shell",
+            }
         )
     )
     preview_characters: int = 600
@@ -89,6 +95,31 @@ class ApprovalPolicy:
                 f"New text preview:\n{self._preview(new_text)}"
             )
 
+        if tool_name == "replace_file":
+            content = str(arguments.get("content", ""))
+            size = len(content.encode("utf-8"))
+            return (
+                f"Operation: Replace file contents\nPath: {path}\n"
+                f"New size: {size} bytes\n\n"
+                f"Content preview:\n{self._preview(content)}"
+            )
+
+        if tool_name == "delete_file":
+            return f"Operation: Delete file\nPath: {path}"
+
+        if tool_name == "run_shell":
+            program = str(arguments.get("program", "<missing>"))
+            command_arguments = arguments.get("arguments", [])
+            working_directory = str(arguments.get("working_directory", "."))
+            timeout = arguments.get("timeout_seconds", "<missing>")
+            rendered_arguments = json.dumps(command_arguments, ensure_ascii=False)
+            return (
+                f"Operation: Run command\nProgram: {program}\n"
+                f"Arguments: {self._preview(rendered_arguments)}\n"
+                f"Working directory: {working_directory}\nTimeout: {timeout} seconds\n\n"
+                "Warning: approved commands may execute workspace code."
+            )
+
         return f"Operation: Run {tool_name}\nArguments: {self._preview(str(arguments))}"
 
     def _preview(self, text: str) -> str:
@@ -122,4 +153,3 @@ class TerminalApprover:
         if answer in {"y", "yes"}:
             return ApprovalDecision(True)
         return ApprovalDecision(False, "The user denied this operation.")
-

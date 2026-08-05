@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from simple_agent import (
     AgentLoop,
     OpenAICompatibleClient,
+    ShellTools,
     TerminalApprover,
     ToolRegistry,
     WorkspaceTools,
@@ -66,6 +67,7 @@ def get_current_time(timezone: str) -> str:
 
 
 def build_tools(workspace: WorkspaceTools | None = None) -> ToolRegistry:
+    active_workspace = workspace or WorkspaceTools.from_environment()
     registry = ToolRegistry()
     registry.register(
         name="calculator",
@@ -99,7 +101,8 @@ def build_tools(workspace: WorkspaceTools | None = None) -> ToolRegistry:
         },
         handler=get_current_time,
     )
-    (workspace or WorkspaceTools.from_environment()).register(registry)
+    active_workspace.register(registry)
+    ShellTools(active_workspace).register(registry)
     return registry
 
 
@@ -119,8 +122,15 @@ def main() -> None:
             "You are a helpful coding assistant. Use workspace tools when the user "
             "asks you to create code. Paths passed to tools must be relative. Check "
             "the target directory before creating anything, never overwrite existing "
-            "files, and always read an existing file immediately before applying a "
-            "patch. Read changed files and check supported syntax before finishing."
+            "files. For an existing file, call read_file first, then use replace_file "
+            "when writing or rewriting the whole file, or apply_patch for a precise "
+            "local edit. Never create helper scripts to write files. Read immediately "
+            "before deleting. Use run_shell only for verification or explicitly "
+            "requested execution. Read changed files and check supported syntax "
+            "before finishing. Never delete and recreate a file as a substitute for "
+            "editing it. Call delete_file only when the user's current message "
+            "explicitly asks to delete or remove a file. Never retry an operation "
+            "the user denied."
         ),
     )
     print(f"Simple Agent is ready. Workspace: {workspace.root}")

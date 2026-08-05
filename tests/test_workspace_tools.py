@@ -104,8 +104,56 @@ class WorkspaceToolsTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "found 2"):
             self.tools.apply_patch("values.txt", "same", "new", 1)
-        with self.assertRaisesRegex(ValueError, "cannot be empty"):
+        with self.assertRaisesRegex(ValueError, "only when the current file is empty"):
             self.tools.apply_patch("values.txt", "", "new", 1)
+
+    def test_patch_can_populate_a_previously_read_empty_file(self) -> None:
+        self.tools.create_file("empty.py", "")
+        self.tools.read_file("empty.py")
+
+        result = self.tools.apply_patch(
+            "empty.py",
+            "",
+            "def multiply(a, b):\n    return a * b\n",
+            1,
+        )
+
+        self.assertEqual(result["replacements"], 1)
+        self.assertEqual(
+            (self.root / "empty.py").read_text(encoding="utf-8"),
+            "def multiply(a, b):\n    return a * b\n",
+        )
+
+    def test_replace_file_writes_complete_content_after_read(self) -> None:
+        self.tools.create_file("program.py", "old content\n")
+        self.tools.read_file("program.py")
+
+        result = self.tools.replace_file(
+            "program.py",
+            "def multiply(a, b):\n    return a * b\n",
+        )
+
+        self.assertTrue(result["replaced"])
+        self.assertIn("-old content", result["diff"])
+        self.assertIn("+def multiply", result["diff"])
+        self.assertEqual(
+            (self.root / "program.py").read_text(encoding="utf-8"),
+            "def multiply(a, b):\n    return a * b\n",
+        )
+
+    def test_replace_file_requires_fresh_read(self) -> None:
+        self.tools.create_file("program.py", "old\n")
+        with self.assertRaises(WorkspaceSecurityError):
+            self.tools.replace_file("program.py", "new\n")
+
+        self.tools.read_file("program.py")
+        (self.root / "program.py").write_text("external\n", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "changed after read_file"):
+            self.tools.replace_file("program.py", "new\n")
+        self.assertEqual(
+            (self.root / "program.py").read_text(encoding="utf-8"),
+            "external\n",
+        )
 
     def test_patch_detects_external_change_after_read(self) -> None:
         self.tools.create_file("hello.py", 'print("Hello")\n')
@@ -130,6 +178,29 @@ class WorkspaceToolsTests(unittest.TestCase):
 
         self.assertEqual((self.root / "value.txt").read_text(), original)
 
+    def test_deletes_only_a_freshly_read_file(self) -> None:
+        self.tools.create_file("obsolete.py", "value = 1\n")
+        with self.assertRaises(WorkspaceSecurityError):
+            self.tools.delete_file("obsolete.py")
+
+        self.tools.read_file("obsolete.py")
+        result = self.tools.delete_file("obsolete.py")
+
+        self.assertTrue(result["deleted"])
+        self.assertFalse((self.root / "obsolete.py").exists())
+
+    def test_delete_rejects_directory_and_stale_file(self) -> None:
+        self.tools.create_directory("folder")
+        with self.assertRaises(WorkspaceSecurityError):
+            self.tools.delete_file("folder")
+
+        self.tools.create_file("stale.txt", "before\n")
+        self.tools.read_file("stale.txt")
+        (self.root / "stale.txt").write_text("after\n", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "changed after read_file"):
+            self.tools.delete_file("stale.txt")
+        self.assertTrue((self.root / "stale.txt").exists())
+
     def test_registers_all_workspace_tools(self) -> None:
         registry = ToolRegistry()
 
@@ -144,7 +215,9 @@ class WorkspaceToolsTests(unittest.TestCase):
                 "create_file",
                 "read_file",
                 "apply_patch",
+                "replace_file",
                 "check_syntax",
+                "delete_file",
             },
         )
 

@@ -31,11 +31,12 @@ class AgentLoop:
         "You are a helpful assistant. Use the available tools when needed. "
         "Use tool results to answer the user's request accurately."
     )
-    max_steps: int = 8
+    max_steps: int = 20
     approver: Approver | None = None
     approval_policy: ApprovalPolicy = field(default_factory=ApprovalPolicy)
     conversation: Conversation = field(init=False)
     _denied_approvals: set[str] = field(init=False, default_factory=set)
+    _current_user_input: str = field(init=False, default="")
 
     def __post_init__(self) -> None:
         if self.max_steps < 1:
@@ -52,6 +53,7 @@ class AgentLoop:
         # Repeated calls within this user turn can reuse a denial, while a new
         # user request gets a fresh opportunity to approve an operation.
         self._denied_approvals.clear()
+        self._current_user_input = user_input
         self.conversation.add_user(user_input)
 
         for _step in range(self.max_steps):
@@ -79,7 +81,10 @@ class AgentLoop:
     def _execute_tool(self, name: str, arguments: str) -> str:
         """Execute a tool and always return a JSON string suitable for the model."""
         try:
-            denied = self._request_approval(name, arguments)
+            # Validate schema and non-mutating tool policy before bothering the
+            # user with an approval prompt for an operation that cannot run.
+            _tool, prepared_arguments = self.tools.prepare(name, arguments)
+            denied = self._request_approval(name, prepared_arguments)
             if denied is not None:
                 return json.dumps(denied, ensure_ascii=False)
             value = self.tools.execute(name, arguments)
@@ -98,20 +103,20 @@ class AgentLoop:
     def _request_approval(
         self,
         name: str,
-        arguments_json: str,
+        arguments: dict[str, Any],
     ) -> dict[str, Any] | None:
         """Return a denial payload, or None when execution may continue."""
+        if name == "delete_file" and not self._has_explicit_delete_intent():
+            return {
+                "ok": False,
+                "error": "ToolIntentDenied",
+                "message": (
+                    "delete_file requires an explicit deletion request from the user. "
+                    "Editing, replacing, or rewriting a file is not deletion consent; "
+                    "use apply_patch instead."
+                ),
+            }
         if self.approver is None or not self.approval_policy.requires_approval(name):
-            return None
-
-        # ToolRegistry remains responsible for authoritative argument validation.
-        # Invalid JSON bypasses the prompt and is reported as a tool argument
-        # error by execute(), avoiding approval questions for unusable calls.
-        try:
-            arguments = json.loads(arguments_json)
-        except json.JSONDecodeError:
-            return None
-        if not isinstance(arguments, dict):
             return None
 
         request = self.approval_policy.build_request(name, arguments)
@@ -132,3 +137,16 @@ class AgentLoop:
             "error": "ToolApprovalDenied",
             "message": decision.reason or "The operation was denied.",
         }
+
+    def _has_explicit_delete_intent(self) -> bool:
+        """Require direct deletion language in the current user message."""
+        normalized = self._current_user_input.casefold()
+        delete_terms = (
+            "delete",
+            "remove",
+            "erase",
+            "删除",
+            "删掉",
+            "移除",
+        )
+        return any(term in normalized for term in delete_terms)

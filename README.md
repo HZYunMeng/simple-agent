@@ -43,19 +43,45 @@ python examples/run_agent.py
 - `create_file`：创建 UTF-8 文本文件，不覆盖已有文件。
 - `read_file`：读取工作区内有大小限制的 UTF-8 文本文件。
 - `apply_patch`：对刚读取过的已有文件执行精确文本替换并返回 diff。
+- `replace_file`：读取后一次性替换已有文件的完整内容，不删除或重建文件。
 - `check_syntax`：检查 `.py`、`.json` 和 `.toml` 文件语法，不执行代码。
+- `delete_file`：删除刚读取且之后未变化的普通文本文件，不删除目录。
+- `run_shell`：经过审批后运行受限的开发命令。
 
 文件工具拒绝绝对路径、`..` 路径逃逸、`.git`、`.env`、私钥文件和超过
 100 KB 的文件。输入 `exit` 退出。
 
-`create_directory`、`create_file` 和 `apply_patch` 会在执行前显示操作摘要并
-请求一次性审批。输入 `y` 或 `yes` 才会执行，直接回车或其他输入会拒绝操作。
+`apply_patch`、`replace_file`、`delete_file` 和 `run_shell` 会在执行前显示
+操作摘要并请求一次性审批。输入 `y` 或 `yes` 才会执行，直接回车或其他输入
+会拒绝操作。当前示例配置允许 `create_directory` 和 `create_file` 自动执行；
+如需审批，可将它们加入 `ApprovalPolicy.required_tools`。
 读取、列目录和语法检查等无副作用工具不会打断操作。拒绝不会退出 Agent，
 而是作为工具结果反馈给模型；同一用户请求内完全相同的被拒操作不会重复询问。
 
 修改已有文件时，Agent 必须先调用 `read_file`，再通过 `apply_patch` 提供
 `old_text`、`new_text` 和准确的匹配次数。若文件在读取后发生变化，或旧文本
 匹配次数不符合预期，修改会被拒绝，防止覆盖较新的内容或误改多处代码。
+
+删除文件也必须先调用 `read_file`。工具只删除普通文件；目录、敏感路径、符号
+链接以及读取后发生变化的文件都会被拒绝。当前用户消息还必须明确包含删除意图
+（如“删除”“移除”“delete”“remove”）；“修改”或“重写”文件不构成删除授权，
+Agent 不允许通过“先删除、再创建同名文件”来代替 `apply_patch`。
+
+`run_shell` 并不是任意 PowerShell。它通过参数数组和 `shell=False` 执行命令，
+不会解析管道、重定向、`&&` 等 Shell 语法。默认允许：
+
+```text
+python   运行工作区中的 .py 文件，或 unittest/compileall/py_compile/pytest
+git      只允许 status/diff/log/show
+pytest   运行测试
+ruff     代码检查
+mypy     类型检查
+```
+
+`python -c`、交互式 Python、`python -m pip`、Git 写操作、绝对路径参数和工作区
+路径逃逸均被拒绝。命令有最长 120 秒超时和 20,000 字符输出限制，子进程不会
+继承常见的 API Key、Token、密码或 Python 路径注入环境变量。即使命令符合
+白名单，每一次执行仍需要人工审批，因为测试或项目脚本本身可能产生副作用。
 
 例如，先在 PowerShell 创建一个专用目录：
 
@@ -88,6 +114,7 @@ src/simple_agent/
   model_client.py     模型接口及 HTTP 实现
   tool_registry.py    工具注册、校验与执行
   workspace_tools.py  受限的目录、文件与语法工具
+  shell_tools.py      受限的开发命令执行工具
 examples/
   run_agent.py        交互式示例
 tests/

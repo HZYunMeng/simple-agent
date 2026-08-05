@@ -15,6 +15,7 @@ from simple_agent import (
     AgentLoop,
     AgentMaxStepsError,
     ApprovalDecision,
+    ApprovalPolicy,
     ApprovalRequest,
     Conversation,
     ModelClientError,
@@ -154,9 +155,14 @@ class AgentLoopTests(unittest.TestCase):
         )
         approver = ScriptedApprover([ApprovalDecision(True)])
 
-        answer = AgentLoop(model=model, tools=registry, approver=approver).run(
-            "Create a.py"
-        )
+        answer = AgentLoop(
+            model=model,
+            tools=registry,
+            approver=approver,
+            approval_policy=ApprovalPolicy(
+                required_tools=frozenset({"create_file"})
+            ),
+        ).run("Create a.py")
 
         self.assertEqual(answer, "Created.")
         self.assertEqual(created, ["a.py"])
@@ -189,7 +195,14 @@ class AgentLoopTests(unittest.TestCase):
         approver = ScriptedApprover(
             [ApprovalDecision(False, "The user denied this operation.")]
         )
-        agent = AgentLoop(model=model, tools=registry, approver=approver)
+        agent = AgentLoop(
+            model=model,
+            tools=registry,
+            approver=approver,
+            approval_policy=ApprovalPolicy(
+                required_tools=frozenset({"create_directory"})
+            ),
+        )
 
         agent.run("Create a directory")
 
@@ -197,6 +210,119 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(len(approver.requests), 1)
         denial = json.loads(agent.conversation.messages[-2].content or "{}")
         self.assertEqual(denial["error"], "ToolApprovalDenied")
+
+    def test_delete_requires_explicit_user_intent_before_approval(self) -> None:
+        registry = ToolRegistry()
+        executions: list[str] = []
+        registry.register(
+            name="delete_file",
+            description="Delete a file.",
+            parameters={
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+            handler=lambda path: executions.append(path),
+        )
+        model = ScriptedModel(
+            [
+                ModelResponse(
+                    None,
+                    (ToolCall("delete-1", "delete_file", '{"path":"test.py"}'),),
+                ),
+                ModelResponse("I will edit it with apply_patch instead."),
+            ]
+        )
+        approver = ScriptedApprover([ApprovalDecision(True)])
+        agent = AgentLoop(model=model, tools=registry, approver=approver)
+
+        agent.run("Edit test.py to calculate a * b")
+
+        self.assertEqual(executions, [])
+        self.assertEqual(approver.requests, [])
+        denial = json.loads(agent.conversation.messages[-2].content or "{}")
+        self.assertEqual(denial["error"], "ToolIntentDenied")
+
+    def test_explicit_delete_request_can_reach_approval(self) -> None:
+        registry = ToolRegistry()
+        executions: list[str] = []
+        registry.register(
+            name="delete_file",
+            description="Delete a file.",
+            parameters={
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+            handler=lambda path: executions.append(path) or {"deleted": True},
+        )
+        model = ScriptedModel(
+            [
+                ModelResponse(
+                    None,
+                    (ToolCall("delete-2", "delete_file", '{"path":"old.py"}'),),
+                ),
+                ModelResponse("Deleted."),
+            ]
+        )
+        approver = ScriptedApprover([ApprovalDecision(True)])
+
+        AgentLoop(model=model, tools=registry, approver=approver).run(
+            "Delete old.py"
+        )
+
+        self.assertEqual(executions, ["old.py"])
+        self.assertEqual(len(approver.requests), 1)
+
+    def test_invalid_tool_call_is_rejected_before_approval(self) -> None:
+        registry = ToolRegistry()
+        registry.register(
+            name="apply_patch",
+            description="Patch a file.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "old_text": {"type": "string"},
+                    "new_text": {"type": "string"},
+                    "expected_occurrences": {"type": "integer", "minimum": 1},
+                },
+                "required": [
+                    "path",
+                    "old_text",
+                    "new_text",
+                    "expected_occurrences",
+                ],
+                "additionalProperties": False,
+            },
+            handler=lambda **_arguments: None,
+        )
+        model = ScriptedModel(
+            [
+                ModelResponse(
+                    None,
+                    (
+                        ToolCall(
+                            "bad-patch",
+                            "apply_patch",
+                            '{"path":"test.py","old_text":"","new_text":"x",'
+                            '"expected_occurrences":0}',
+                        ),
+                    ),
+                ),
+                ModelResponse("I will use valid arguments."),
+            ]
+        )
+        approver = ScriptedApprover([ApprovalDecision(True)])
+        agent = AgentLoop(model=model, tools=registry, approver=approver)
+
+        agent.run("Edit test.py")
+
+        self.assertEqual(approver.requests, [])
+        error = json.loads(agent.conversation.messages[-2].content or "{}")
+        self.assertEqual(error["error"], "ToolArgumentError")
 
 
 class ToolRegistryTests(unittest.TestCase):
