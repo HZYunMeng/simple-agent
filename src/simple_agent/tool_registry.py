@@ -28,6 +28,7 @@ class RegisteredTool:
     parameters: Mapping[str, Any]
     handler: ToolHandler
     preflight: ToolPreflight | None = None
+    approval_required: bool = False
 
 
 class ToolRegistry:
@@ -51,6 +52,7 @@ class ToolRegistry:
         parameters: Mapping[str, Any],
         handler: ToolHandler,
         preflight: ToolPreflight | None = None,
+        approval_required: bool = False,
     ) -> None:
         """Register one explicitly described callable.
 
@@ -70,6 +72,7 @@ class ToolRegistry:
             parameters=dict(parameters),
             handler=handler,
             preflight=preflight,
+            approval_required=approval_required,
         )
 
     def definitions(self) -> list[dict[str, Any]]:

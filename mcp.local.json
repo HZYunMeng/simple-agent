@@ -1,0 +1,11 @@
+{
+  "servers": [
+    {
+      "name": "local_time",
+      "transport": "stdio",
+      "command": "python",
+      "args": ["examples/mcp_time_server.py"],
+      "cwd": "."
+    }
+  ]
+}

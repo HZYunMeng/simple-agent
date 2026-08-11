@@ -15,6 +15,13 @@ from .model_client import (
     ModelResponse,
     OpenAICompatibleClient,
 )
+from .mcp_client import (
+    MCPClientError,
+    MCPManager,
+    MCPServerConfig,
+    MCPToolCallError,
+    load_mcp_config,
+)
 from .shell_tools import ShellSecurityError, ShellTools
 from .tool_registry import ToolArgumentError, ToolRegistry
 from .workspace_tools import WorkspaceSecurityError, WorkspaceTools
@@ -32,6 +39,10 @@ __all__ = [
     "ModelClientError",
     "ModelResponse",
     "OpenAICompatibleClient",
+    "MCPClientError",
+    "MCPManager",
+    "MCPServerConfig",
+    "MCPToolCallError",
     "ShellSecurityError",
     "ShellTools",
     "ToolArgumentError",
@@ -40,4 +51,5 @@ __all__ = [
     "TerminalApprover",
     "WorkspaceSecurityError",
     "WorkspaceTools",
+    "load_mcp_config",
 ]

@@ -1,0 +1,12 @@
+{
+  "servers": [
+    {
+      "name": "bailian",
+      "transport": "streamable_http",
+      "url": "https://dashscope.aliyuncs.com/api/v1/mcps/market-cmgjmcp00074931/mcp",
+      "headers": {
+        "Authorization": "Bearer ${DASHSCOPE_API_KEY}"
+      }
+    }
+  ]
+}

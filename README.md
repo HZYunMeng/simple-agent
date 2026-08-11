@@ -105,6 +105,78 @@ python examples/run_agent.py
 python -m unittest discover -s tests -v
 ```
 
+## Connect MCP servers
+
+### Try the local time MCP Server
+
+The repository includes a small MCP Server for learning. It exposes one MCP
+tool named `get_current_time`; the Agent starts it automatically through the
+local `stdio` transport:
+
+```powershell
+$env:MCP_CONFIG = "$PWD\mcp.local.json"
+python examples\run_agent.py
+```
+
+After startup, the discovered tool is named `local_time__get_current_time`.
+Ask the Agent, for example:
+
+```text
+请调用时间工具查询 Asia/Shanghai 的当前时间
+```
+
+MCP tools are approval-gated in this project, so the terminal asks for
+confirmation before the local MCP Server executes the call.
+
+The project supports trusted MCP servers over local `stdio` and remote
+Streamable HTTP. The server command or URL, arguments, working directory,
+headers, and environment must be written by a human in a JSON file. The Agent
+does not install or discover arbitrary servers by itself.
+
+Copy `mcp.example.json` and edit it for the MCP server you want to use:
+
+```powershell
+$env:MCP_CONFIG = "C:\path\to\mcp.json"
+python examples/run_agent.py
+```
+
+At startup, the Agent calls `initialize` and `tools/list`, then registers each
+tool with a name such as `my_server__search`. MCP tools are marked as requiring
+approval, so the interactive example asks before every MCP call. Their JSON
+results are returned to the model as ordinary tool results.
+
+For a remote MCP service such as an Alibaba Cloud Model Studio service, use:
+
+```json
+{
+  "servers": [
+    {
+      "name": "bailian",
+      "transport": "streamable_http",
+      "url": "https://dashscope.aliyuncs.com/api/v1/mcps/market-cmgjmcp00074909/mcp",
+      "headers": {
+        "Authorization": "Bearer ${DASHSCOPE_API_KEY}"
+      }
+    }
+  ]
+}
+```
+
+Set the secret in PowerShell before starting the Agent:
+
+```powershell
+$env:DASHSCOPE_API_KEY = "your-api-key"
+$env:MCP_CONFIG = "C:\path\to\mcp.json"
+python examples/run_agent.py
+```
+
+`${DASHSCOPE_API_KEY}` is expanded from the environment when the JSON is
+loaded. Do not commit a real API key to `mcp.json`.
+
+Resources, prompts, OAuth, and dynamic server installation are intentionally
+outside the current scope. The remote transport currently expects the server's
+authentication header format to be supplied by its provider documentation.
+
 ## 目录
 
 ```text

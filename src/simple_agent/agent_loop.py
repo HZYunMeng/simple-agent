@@ -84,7 +84,11 @@ class AgentLoop:
             # Validate schema and non-mutating tool policy before bothering the
             # user with an approval prompt for an operation that cannot run.
             _tool, prepared_arguments = self.tools.prepare(name, arguments)
-            denied = self._request_approval(name, prepared_arguments)
+            denied = self._request_approval(
+                name,
+                prepared_arguments,
+                tool_requires_approval=_tool.approval_required,
+            )
             if denied is not None:
                 return json.dumps(denied, ensure_ascii=False)
             value = self.tools.execute(name, arguments)
@@ -104,6 +108,8 @@ class AgentLoop:
         self,
         name: str,
         arguments: dict[str, Any],
+        *,
+        tool_requires_approval: bool = False,
     ) -> dict[str, Any] | None:
         """Return a denial payload, or None when execution may continue."""
         if name == "delete_file" and not self._has_explicit_delete_intent():
@@ -116,7 +122,9 @@ class AgentLoop:
                     "use apply_patch instead."
                 ),
             }
-        if self.approver is None or not self.approval_policy.requires_approval(name):
+        if self.approver is None or not (
+            tool_requires_approval or self.approval_policy.requires_approval(name)
+        ):
             return None
 
         request = self.approval_policy.build_request(name, arguments)

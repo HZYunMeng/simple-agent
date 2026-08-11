@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import os
 import operator
 import sys
 from datetime import datetime
@@ -14,11 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from simple_agent import (
     AgentLoop,
+    MCPManager,
     OpenAICompatibleClient,
     ShellTools,
     TerminalApprover,
     ToolRegistry,
     WorkspaceTools,
+    load_mcp_config,
 )
 
 
@@ -114,41 +117,51 @@ def main() -> None:
 
     workspace = WorkspaceTools.from_environment()
     tools = build_tools(workspace)
-    agent = AgentLoop(
-        model=model,
-        tools=tools,
-        approver=TerminalApprover(),
-        system_prompt=(
-            "You are a helpful coding assistant. Use workspace tools when the user "
-            "asks you to create code. Paths passed to tools must be relative. Check "
-            "the target directory before creating anything, never overwrite existing "
-            "files. For an existing file, call read_file first, then use replace_file "
-            "when writing or rewriting the whole file, or apply_patch for a precise "
-            "local edit. Never create helper scripts to write files. Read immediately "
-            "before deleting. Use run_shell only for verification or explicitly "
-            "requested execution. Read changed files and check supported syntax "
-            "before finishing. Never delete and recreate a file as a substitute for "
-            "editing it. Call delete_file only when the user's current message "
-            "explicitly asks to delete or remove a file. Never retry an operation "
-            "the user denied."
-        ),
-    )
-    print(f"Simple Agent is ready. Workspace: {workspace.root}")
-    print("Type exit to quit.")
-    while True:
-        try:
-            text = input("You: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            break
-        if text.lower() in {"exit", "quit"}:
-            break
-        if not text:
-            continue
-        try:
-            print(f"Agent: {agent.run(text)}")
-        except Exception as exc:
-            print(f"Error: {exc}")
+    config_path = os.environ.get("MCP_CONFIG")
+    manager = MCPManager(load_mcp_config(config_path)) if config_path else None
+    try:
+        if manager is not None:
+            manager.start(tools)
+            print(f"MCP tools connected: {', '.join(sorted(manager.tool_names))}")
+        agent = AgentLoop(
+            model=model,
+            tools=tools,
+            approver=TerminalApprover(),
+            system_prompt=(
+                "You are a helpful coding assistant. Use workspace tools and MCP "
+                "tools when appropriate. Paths passed to workspace tools must be "
+                "relative. Check the target directory before creating anything, "
+                "never overwrite existing files. For an existing file, call "
+                "read_file first, then use replace_file when writing or rewriting "
+                "the whole file, or apply_patch for a precise local edit. Never "
+                "create helper scripts to write files. Read immediately before "
+                "deleting. Use run_shell only for verification or explicitly "
+                "requested execution. Read changed files and check supported "
+                "syntax before finishing. Never delete and recreate a file as a "
+                "substitute for editing it. Call delete_file only when the user's "
+                "current message explicitly asks to delete or remove a file. "
+                "Never retry an operation the user denied."
+            ),
+        )
+        print(f"Simple Agent is ready. Workspace: {workspace.root}")
+        print("Type exit to quit.")
+        while True:
+            try:
+                text = input("You: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if text.lower() in {"exit", "quit"}:
+                break
+            if not text:
+                continue
+            try:
+                print(f"Agent: {agent.run(text)}")
+            except Exception as exc:
+                print(f"Error: {exc}")
+    finally:
+        if manager is not None:
+            manager.close()
 
 
 if __name__ == "__main__":
